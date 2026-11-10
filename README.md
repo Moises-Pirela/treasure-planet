@@ -362,4 +362,6 @@ python tools\compare_captures.py vk.bmp gl.bmp 8
 
 ## Licences
 
-The ported ECS keeps clockwork-c's MIT licence ([src/ecs/LICENSE](src/ecs/LICENSE)), and [third_party/README.md](third_party/README.md) lists the vendored code. The game itself has no licence chosen yet.
+Except for code covered by a separate licence, Treasure Planet is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE.md) (`PolyForm-Noncommercial-1.0.0`). It permits noncommercial use, modification and redistribution, including learning, personal study, experimentation and hobby projects without an anticipated commercial application. It also permits use by the noncommercial organisations listed in the licence. Commercial use outside those permissions requires separate permission from the copyright holders. When sharing copies or modified versions, include the licence or its URL and preserve any required notices.
+
+The ported ECS keeps clockwork-c's MIT licence ([src/ecs/LICENSE](src/ecs/LICENSE)), and [third_party/README.md](third_party/README.md) lists the vendored code and its separate licences.
