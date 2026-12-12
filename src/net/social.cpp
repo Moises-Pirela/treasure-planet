@@ -214,7 +214,8 @@ bool social_load(social *s, const char *path) {
     cw_reader_u32(&r, &version);
     cw_reader_u32(&r, &count);
     // Version 1 characters had gear alone: they come back with a sloop, fitted out.
-    // Version 2 ships had no looks: they come back as built.
+    // Version 2 ships had no looks: they come back as built. Version 3 characters had
+    // no inventory: they come back with an empty one.
     bool ok = cw_reader_ok(&r) && memcmp(magic, "TPSV", 4) == 0 && version >= 1 && version <= SOCIAL_SAVE_VERSION;
     for (uint32_t i = 0; ok && i < count; ++i) {
         uint64_t account = 0;

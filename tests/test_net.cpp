@@ -740,9 +740,9 @@ static void test_snapshot_codec(void) {
         snapshot_entry a = decoded.entries[i], b = craft_now->entries[i];
         a.priority = b.priority = 0.0f;
         CHECK(memcmp(&a, &b, sizeof(a)) == 0);
-        v3 p, v, sp;
+        v3 p, velocity, sp;
         quat q;
-        snapshot_craft_state(&a, &p, &v, &q, &sp);
+        snapshot_craft_state(&a, &p, &velocity, &q, &sp);
         v3 p0, v0, sp0;
         quat q0;
         snapshot_craft_state(&b, &p0, &v0, &q0, &sp0);
@@ -2075,6 +2075,96 @@ static void test_loot(void) {
     remove(save);
 }
 
+// Items from the database into a player's inventory and out again, on the server's
+// word: the client is sent the definitions of what it holds (once each, and never
+// the database's keys), asks to rearrange, and finds it all again after a restart.
+static void test_inventory_online(void) {
+    const char *save = "treasure_test_inventory.bin";
+    remove(save);
+    item_catalog items;
+    item_catalog_init(&items);
+    item_def ore = item_def_default(ITEM_TYPE_MATERIAL), sword = item_def_default(ITEM_TYPE_GEAR), old = ore;
+    ore.id = 1;
+    ore.stack = 50;
+    snprintf(ore.key, sizeof(ore.key), "iron_ore");
+    snprintf(ore.name, sizeof(ore.name), "Iron Ore");
+    sword.id = 2;
+    sword.slot = SLOT_WEAPON;
+    sword.tier = 3;
+    sword.value = 1800;
+    snprintf(sword.key, sizeof(sword.key), "starlit_sabre");
+    snprintf(sword.name, sizeof(sword.name), "Starlit Sabre");
+    old.id = 3;
+    old.flags = ITEM_FLAG_RETIRED;
+    snprintf(old.key, sizeof(old.key), "old_coin");
+    snprintf(old.name, sizeof(old.name), "Old Coin");
+    CHECK(item_catalog_put(&items, &ore) && item_catalog_put(&items, &sword) && item_catalog_put(&items, &old));
+    for (int run = 0; run < 2; ++run) {
+        rig r;
+        memset(&r, 0, sizeof(r));
+        server_config config = server_config_default();
+        config.port = 0;
+        config.max_clients = RIG_MAX;
+        config.save_path = save;
+        config.items = &items;
+        server *s = rig_add_server(&r, &config, 0.0f);
+        int a = rig_add_client_named(&r, s, 0.0f, "Alice");
+        CHECK(rig_wait_connected(&r, 5.0));
+        if (failures) { rig_destroy(&r); break; }
+        net_client *ca = link_of(&r, a);
+        RIG_UNTIL(&r, 5.0, ca->gear_known);
+        CHECK(ca->gear_known);
+        uint64_t account = ca->account;
+        if (run == 1) {
+            // Back after the restart: what was held is held, and described afresh.
+            RIG_UNTIL(&r, 5.0, item_catalog_find(&ca->items, ore.id) && item_catalog_find(&ca->items, sword.id));
+            CHECK(inventory_count(&ca->gear.bag, ore.id) == 100 && inventory_count(&ca->gear.bag, sword.id) == 1);
+            CHECK(ca->gear.bag.slots[10].item == ore.id && ca->gear.bag.slots[10].count == 30);
+            CHECK(item_catalog_find(&ca->items, ore.id) && strcmp(item_catalog_find(&ca->items, ore.id)->name, "Iron Ore") == 0);
+            CHECK(ca->items.count == 2 && s->item_defs_sent == 2);
+            rig_destroy(&r);
+            break;
+        }
+        CHECK(inventory_used(&ca->gear.bag) == 0 && ca->items.count == 0);
+        // Given by the server: the client hears of the item, then holds it.
+        CHECK(server_give_items(s, account, ore.id, 120) == SERVER_ITEMS_DONE);
+        RIG_UNTIL(&r, 5.0, inventory_count(&ca->gear.bag, ore.id) == 120 && item_catalog_find(&ca->items, ore.id));
+        CHECK(inventory_count(&ca->gear.bag, ore.id) == 120 && ca->gear.bag.slots[2].count == 20);
+        const item_def *seen = item_catalog_find(&ca->items, ore.id);
+        CHECK(seen && strcmp(seen->name, "Iron Ore") == 0 && seen->stack == 50 && seen->key[0] == '\0');   // no keys for clients
+        CHECK(!item_catalog_find(&ca->items, sword.id) && !item_catalog_find(&ca->items, old.id));   // only what it is shown
+        // Refused, with nothing changed: nonsense, strangers, unknown and retired items, too many.
+        uint32_t version = server_client_of_account(s, account)->gear.version;
+        CHECK(server_give_items(s, account, ore.id, 0) == SERVER_ITEMS_INVALID);
+        CHECK(server_give_items(s, account + 1, ore.id, 1) == SERVER_ITEMS_NO_PLAYER);
+        CHECK(server_give_items(s, account, 99, 1) == SERVER_ITEMS_UNKNOWN);
+        CHECK(server_give_items(s, account, old.id, 1) == SERVER_ITEMS_RETIRED);
+        CHECK(server_give_items(s, account, ore.id, INVENTORY_SIZE * 50) == SERVER_ITEMS_NO_ROOM);
+        CHECK(server_take_items(s, account, ore.id, 121) == SERVER_ITEMS_NOT_ENOUGH);
+        CHECK(server_client_of_account(s, account)->gear.version == version && s->items_given == 1 && s->items_taken == 0);
+        // Another item: only its definition goes, not the ore's again.
+        CHECK(server_give_items(s, account, sword.id, 1) == SERVER_ITEMS_DONE);
+        CHECK(server_take_items(s, account, ore.id, 20) == SERVER_ITEMS_DONE);
+        RIG_UNTIL(&r, 5.0, inventory_count(&ca->gear.bag, ore.id) == 100 && item_catalog_find(&ca->items, sword.id));
+        CHECK(inventory_count(&ca->gear.bag, ore.id) == 100 && inventory_count(&ca->gear.bag, sword.id) == 1);
+        CHECK(item_catalog_find(&ca->items, sword.id) && item_catalog_find(&ca->items, sword.id)->value == 1800);
+        CHECK(s->item_defs_sent == 2 && ca->item_defs_received == 2);
+        // The player rearranges: 30 of the first stack to slot 10.
+        net_session_inventory_move(&r.sessions[a], 0, 10, 30);
+        RIG_UNTIL(&r, 5.0, ca->gear.bag.slots[10].item == ore.id);
+        CHECK(ca->gear.bag.slots[10].count == 30 && ca->gear.bag.slots[0].count == 20 && s->inventory_moves == 1);
+        // ...and cannot move what is not there.
+        inventory before = ca->gear.bag;
+        net_session_inventory_move(&r.sessions[a], 30, 31, 0);
+        RIG_UNTIL(&r, 5.0, s->inventory_moves_refused == 1);
+        rig_run(&r, 0.2);
+        CHECK(s->inventory_moves_refused == 1 && memcmp(&before, &ca->gear.bag, sizeof(before)) == 0);
+        rig_destroy(&r);   // saves on the way out
+    }
+    item_catalog_free(&items);
+    remove(save);
+}
+
 // Relevance as a policy: players and loot within a radius of a client are sent to
 // it, and forgotten (despawned there) once beyond it for a while; scenery always.
 static void test_relevance(void) {
@@ -3189,6 +3279,7 @@ int main(void) {
     RUN(test_shard_choice);
     RUN(test_shards);
     RUN(test_loot);
+    RUN(test_inventory_online);
     RUN(test_relevance);
     RUN(test_reconnection);
     RUN(test_handshake_defences);

@@ -204,7 +204,7 @@ static void work_out(shipwright_ui *ui, const shipwright_view *view, const shop_
             snprintf(ui->button, sizeof(ui->button), "YOU SAIL HER");
         }
     } else if (ui->tab == SHOP_FITTINGS) {
-        o.op = row->kind == SHOP_ROW_KIND ? SHIPWRIGHT_FIT_ALL : SHIPWRIGHT_FIT;
+        o.op = (uint8_t)(row->kind == SHOP_ROW_KIND ? SHIPWRIGHT_FIT_ALL : SHIPWRIGHT_FIT);
         o.slot = (uint8_t)row->index;
         o.component = (uint8_t)(ui->choice < 0 ? 0 : ui->choice);
         ship_slot slots[SHIP_MAX_SLOTS];

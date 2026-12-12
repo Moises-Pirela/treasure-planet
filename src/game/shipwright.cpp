@@ -23,6 +23,7 @@ void character_fit_out(character *c) {
     for (int i = 0; i < SHIP_CATALOGUE_MAX; ++i)
         if (i == SHIP_NOTHING || i >= ship_component_count()) f->store[i] = 0;
         else if (f->store[i] > FLEET_STORE_MAX) f->store[i] = FLEET_STORE_MAX;
+    inventory_tidy(&c->bag);
     if (c->doubloons < 0) c->doubloons = 0;
     c->bottomless = true;   // for now, everyone's purse: until there is a way to earn doubloons
 }

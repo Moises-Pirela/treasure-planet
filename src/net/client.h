@@ -162,6 +162,10 @@ struct net_client {
     uint32_t gear_updates;
     item last_pickup;
     float pickup_flash;
+    // The definitions of the items we have been shown (MSG_ITEM_DEFS), for naming and
+    // describing what is in the inventory. In memory only: the database is the server's.
+    item_catalog items;
+    uint32_t item_defs_received;
     // The shipwright's last answer to an order of ours (shipwright.h), for the screen.
     int shipwright_result;
     shipwright_order shipwright_answered;
@@ -213,6 +217,9 @@ cw_entity_id net_client_player_looked_at(const net_client *c, float reach);
 bool net_client_loot_in_view(const net_client *c, float reach, item *out);
 // Asks to wear the item in stash slot `index`.
 void net_client_equip(net_client *c, int index);
+// Asks to move `count` (0: all) of the stack in one inventory slot to another
+// (inventory_move); the server decides, and the character it sends back says.
+void net_client_inventory_move(net_client *c, int from, int to, int count);
 // Asks the server to put a player off the craft we own (CW_INVALID_ENTITY: everyone
 // aboard it but us). The server decides; the snapshots tell.
 void net_client_kick(net_client *c, cw_entity_id player);
@@ -281,6 +288,7 @@ void net_session_party_request(net_session *s, int op, const char *target_name);
 // The party as last heard, through whichever link is current.
 const party_view *net_session_party(const net_session *s);
 void net_session_equip(net_session *s, int stash_index);
+void net_session_inventory_move(net_session *s, int from, int to, int count);
 void net_session_kick(net_session *s, cw_entity_id player);
 void net_session_shipwright(net_session *s, const shipwright_order *order);
 

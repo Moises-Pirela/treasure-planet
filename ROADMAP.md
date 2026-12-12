@@ -48,6 +48,15 @@ Begun: **crafts** (README, *Crafts*) are ships players own and fly, rigid bodies
 
 - Resources that differ by planet, cargo that physically has to be carried, and markets and contracts between players. It all rests on persistence and on ships players control.
 
+Begun: an **item database** and **inventories** (README, *Items*). Every kind of item (gear, consumables, materials, recipes, trade goods) is a definition with a type, a tier and a base value, kept in a local file that only the server and its editor (`treasure_items`) open; clients are sent the definitions of what they are shown. A character has an inventory of stacks, which only the server changes (`server_give_items`, `server_take_items`), all or nothing. What is left, roughly in order:
+
+- **Vendors.** The world's own traders at stalls (places, like the shipwright's), each with a list of items they sell and buy, pricing from the base value; the purse needs a bottom first (*Earning doubloons*, above), or every sale is free.
+- **The exchange.** Players list stacks for sale at a price and others buy them, matched by item id (stacks are interchangeable, so orders can be), with a fee as a sink. The listings and the escrowed items live in the backend beside the characters, since a sale spans zones, and a bound item is never listed.
+- **Gear into the database.** The dungeons' rolled gear (`item`, items.h) is still its own thing, named from word tables compiled into the game. As definitions it would be priced, traded and listed like everything else; what a roll varies (power, rarity) would be per stack or per piece, which the inventory would have to carry.
+- **An inventory screen** in the client: the stacks with their names, tiers and values, moving them about with the pointer (the server side, `MSG_INVENTORY_MOVE`, is there).
+- **Recipes that make things**: what a recipe takes (materials and counts) and where it is made, learnt from the recipe item.
+- **The database live**: definitions reloaded without a restart (and sent again to the clients that have them), and one database for every zone rather than a copy each, which is where a database server would come in. Characters go to the backend in one datagram, with room for about 30 more stacks; a bank or bigger bags would need them split.
+
 ## Engine work along the way
 
 - **Renderer:** textures, shadows, instancing (each draw is its own call), a real allocator in the Vulkan backend (each buffer is its own allocation), a real UI pass (the overlay, screens like the shipwright's included, is thousands of tiny quads, each a draw: a texture and an orthographic projection would make it a handful).

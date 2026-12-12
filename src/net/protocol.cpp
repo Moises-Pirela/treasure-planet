@@ -72,6 +72,15 @@ void character_write(cw_writer *w, const character *c) {
     int kinds = ship_component_count();
     cw_writer_u8(w, (uint8_t)kinds);
     for (int i = 0; i < kinds; ++i) cw_writer_u16(w, c->ships.store[i]);
+    // The inventory: how many slots hold something, then each one's index, item and count.
+    cw_writer_u8(w, (uint8_t)inventory_used(&c->bag));
+    for (int i = 0; i < INVENTORY_SIZE; ++i) {
+        const item_stack *st = &c->bag.slots[i];
+        if (!st->item) continue;
+        cw_writer_u8(w, (uint8_t)i);
+        cw_writer_u32(w, st->item);
+        cw_writer_u16(w, st->count);
+    }
 }
 bool character_read_gear(cw_reader *r, character *c) {
     memset(c, 0, sizeof(*c));
@@ -102,7 +111,59 @@ bool character_read_format(cw_reader *r, character *c, int format) {
     cw_reader_u8(r, &kinds);
     if (!cw_reader_ok(r) || kinds > SHIP_CATALOGUE_MAX) return false;
     for (int i = 0; i < kinds; ++i) cw_reader_u16(r, &c->ships.store[i]);
+    if (format <= 3) return cw_reader_ok(r);   // from before the inventory: an empty one
+    uint8_t used = 0;
+    cw_reader_u8(r, &used);
+    if (!cw_reader_ok(r) || used > INVENTORY_SIZE) return false;
+    for (int k = 0; k < used; ++k) {
+        uint8_t index = 0;
+        item_stack st = {};
+        cw_reader_u8(r, &index);
+        cw_reader_u32(r, &st.item);
+        cw_reader_u16(r, &st.count);
+        if (!cw_reader_ok(r) || index >= INVENTORY_SIZE || c->bag.slots[index].item || !st.item || !st.count
+            || st.count > ITEM_STACK_MAX) return false;
+        c->bag.slots[index] = st;
+    }
     return cw_reader_ok(r);
+}
+
+static void write_short_text(cw_writer *w, const char *text, size_t capacity) {
+    uint8_t length = (uint8_t)strnlen(text, capacity - 1);
+    cw_writer_u8(w, length);
+    cw_writer_bytes(w, text, length);
+}
+static bool read_short_text(cw_reader *r, char *text, size_t capacity) {
+    uint8_t length = 0;
+    cw_reader_u8(r, &length);
+    if (length >= capacity) return false;
+    memset(text, 0, capacity);
+    return cw_reader_bytes(r, text, length);
+}
+void item_def_write(cw_writer *w, const item_def *d) {
+    cw_writer_u32(w, d->id);
+    cw_writer_u8(w, d->type);
+    cw_writer_u8(w, d->slot);
+    cw_writer_u8(w, d->tier);
+    cw_writer_u8(w, d->flags);
+    cw_writer_u32(w, d->value);
+    cw_writer_u16(w, d->stack);
+    cw_writer_u32(w, d->makes);
+    write_short_text(w, d->name, sizeof(d->name));
+    write_short_text(w, d->text, sizeof(d->text));
+}
+bool item_def_read(cw_reader *r, item_def *d) {
+    memset(d, 0, sizeof(*d));
+    cw_reader_u32(r, &d->id);
+    cw_reader_u8(r, &d->type);
+    cw_reader_u8(r, &d->slot);
+    cw_reader_u8(r, &d->tier);
+    cw_reader_u8(r, &d->flags);
+    cw_reader_u32(r, &d->value);
+    cw_reader_u16(r, &d->stack);
+    cw_reader_u32(r, &d->makes);
+    if (!read_short_text(r, d->name, sizeof(d->name)) || !read_short_text(r, d->text, sizeof(d->text))) return false;
+    return cw_reader_ok(r) && item_def_problem(d) == NULL;
 }
 
 cw_component_id net_component_id(const game *g, int component) {
@@ -486,13 +547,13 @@ bool net_component_read(cw_reader *r, game *g, cw_entity_id id, int component) {
         p.thrust = read_v3(r);
         cw_reader_f32(r, &p.torque);
         int8_t mast = -1;
-        uint8_t component = 0, paint = 0;
+        uint8_t part_component = 0, paint = 0;
         cw_reader_i8(r, &mast);
-        cw_reader_u8(r, &component);
+        cw_reader_u8(r, &part_component);
         cw_reader_u8(r, &paint);
         p.base = read_v3(r);
         p.mast = mast < CRAFT_MAX_MASTS ? mast : -1;
-        p.component = component;
+        p.component = part_component;
         p.paint = paint <= PAINT_SAIL ? (int)paint : (int)PAINT_FIXED;
         return cw_reader_ok(r) && cw_comp_set(world, id, g->c_part, &p, sizeof(p));
     }

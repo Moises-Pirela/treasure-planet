@@ -32,6 +32,7 @@ static void handle_character(server *s, uint64_t account, const character *gear)
 static void send_character(server *s, server_client *c);
 static void wear_gear(server *s, server_client *c);
 static void save_gear(server *s, server_client *c, double now);
+static void inventory_changed(server *s, server_client *c);
 static void send_character(server *s, server_client *c);
 static void order_ships(server *s);
 static void ids_push(cw_id_list *list, cw_entity_id id);
@@ -725,6 +726,22 @@ static void on_client_message(void *user, net_connection *, uint8_t type, cw_rea
         }
         break;
     }
+    case MSG_INVENTORY_MOVE: {
+        uint8_t from = 0, to = 0;
+        uint16_t count = 0;
+        cw_reader_u8(&payload, &from);
+        cw_reader_u8(&payload, &to);
+        cw_reader_u16(&payload, &count);
+        server *s = c->world->owner;
+        if (cw_reader_ok(&payload) && c->state == CLIENT_ACTIVE && c->gear_known
+            && inventory_move(&c->gear.bag, s->config.items, from, to, count)) {
+            inventory_changed(s, c);
+            ++s->inventory_moves;
+        } else {
+            ++s->inventory_moves_refused;
+        }
+        break;
+    }
     case MSG_KICK: {
         // Only a craft's owner, standing by it, may put anyone off it, and not themselves.
         uint8_t op = KICK_ONE;
@@ -895,9 +912,65 @@ static void handle_party_state(server *s, uint64_t account, const party_view *vi
     ++s->party_states_relayed;
 }
 
+// Whether this connection has been sent an item's definition; if not, it is noted as
+// sent (the caller is about to). The list is sorted: it is searched on every send.
+static bool note_item_sent(server_client *c, uint32_t id) {
+    int lo = 0, hi = c->items_sent_count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (c->items_sent[mid] < id) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < c->items_sent_count && c->items_sent[lo] == id) return true;
+    if (c->items_sent_count == c->items_sent_capacity) {
+        int capacity = c->items_sent_capacity ? c->items_sent_capacity * 2 : 64;
+        uint32_t *grown = (uint32_t *)realloc(c->items_sent, (size_t)capacity * sizeof(uint32_t));
+        if (!grown) return false;
+        c->items_sent = grown;
+        c->items_sent_capacity = capacity;
+    }
+    memmove(c->items_sent + lo + 1, c->items_sent + lo, (size_t)(c->items_sent_count - lo) * sizeof(uint32_t));
+    c->items_sent[lo] = id;
+    ++c->items_sent_count;
+    return false;
+}
+// The definitions of these items that the client has not been sent yet, as many to
+// a message as fit in a packet. Items the database does not have are skipped: the
+// client shows them as unknown.
+static void send_item_defs(server *s, server_client *c, const uint32_t *ids, int n) {
+    unsigned char payload[NET_MAX_PAYLOAD];
+    cw_writer w;
+    cw_writer_init_fixed(&w, payload, sizeof(payload));
+    int in_message = 0;
+    for (int i = 0; i <= n; ++i) {
+        const item_def *d = i < n ? item_catalog_find(s->config.items, ids[i]) : NULL;
+        if (i < n && (!d || note_item_sent(c, d->id))) continue;
+        if (in_message && (i == n || w.size + ITEM_DEF_WIRE_MAX > sizeof(payload) || in_message == 255)) {
+            payload[0] = (uint8_t)in_message;   // the count, now that it is known
+            net_connection_send(&c->connection, MSG_ITEM_DEFS, NET_RELIABLE, payload, w.size);
+            s->item_defs_sent += (uint32_t)in_message;
+            in_message = 0;
+        }
+        if (i == n) break;
+        if (in_message == 0) {
+            cw_writer_clear(&w);
+            cw_writer_u8(&w, 0);
+        }
+        item_def_write(&w, d);
+        ++in_message;
+    }
+}
 // The player's gear as the backend has it: worn on the entity (for everyone), sent
 // to the client (for its inventory), and from now on theirs to change here.
 static void send_character(server *s, server_client *c) {
+    // What the inventory holds, described before it is shown (the two travel unordered,
+    // so a client may still see the character first, and show an item as unknown for
+    // the moment until its definition lands).
+    uint32_t ids[INVENTORY_SIZE];
+    int n = 0;
+    for (int i = 0; i < INVENTORY_SIZE; ++i)
+        if (c->gear.bag.slots[i].item) ids[n++] = c->gear.bag.slots[i].item;
+    send_item_defs(s, c, ids, n);
     cw_writer w;
     cw_writer_init_fixed(&w, s->scratch, NET_MAX_PAYLOAD);
     character_write(&w, &c->gear);
@@ -918,6 +991,50 @@ static void handle_character(server *s, uint64_t account, const character *gear)
     c->gear_known = true;
     wear_gear(s, c);
 }
+const char *server_items_result_string(int result) {
+    switch (result) {
+    case SERVER_ITEMS_DONE: return "done";
+    case SERVER_ITEMS_INVALID: return "the count must be at least 1";
+    case SERVER_ITEMS_NO_PLAYER: return "no such player playing here";
+    case SERVER_ITEMS_UNKNOWN: return "no such item";
+    case SERVER_ITEMS_RETIRED: return "that item is no longer handed out";
+    case SERVER_ITEMS_NO_ROOM: return "no room in the inventory";
+    case SERVER_ITEMS_NOT_ENOUGH: return "the inventory does not hold that many";
+    default: return "?";
+    }
+}
+static server_client *holder_of(server *s, uint64_t account) {
+    server_client *c = server_client_of_account(s, account);
+    return c && c->state == CLIENT_ACTIVE && c->gear_known ? c : NULL;
+}
+// After the inventory changed: a new version, to the backend and to the player.
+static void inventory_changed(server *s, server_client *c) {
+    ++c->gear.version;
+    save_gear(s, c, net_seconds());
+    send_character(s, c);
+}
+int server_give_items(server *s, uint64_t account, uint32_t item, int count) {
+    if (count < 1) return SERVER_ITEMS_INVALID;
+    server_client *c = holder_of(s, account);
+    if (!c) return SERVER_ITEMS_NO_PLAYER;
+    const item_def *d = item_catalog_find(s->config.items, item);
+    if (!d) return SERVER_ITEMS_UNKNOWN;
+    if (item_is_retired(d)) return SERVER_ITEMS_RETIRED;
+    if (!inventory_add(&c->gear.bag, s->config.items, item, count)) return SERVER_ITEMS_NO_ROOM;
+    inventory_changed(s, c);
+    ++s->items_given;
+    return SERVER_ITEMS_DONE;
+}
+int server_take_items(server *s, uint64_t account, uint32_t item, int count) {
+    if (count < 1) return SERVER_ITEMS_INVALID;
+    server_client *c = holder_of(s, account);
+    if (!c) return SERVER_ITEMS_NO_PLAYER;
+    if (!inventory_remove(&c->gear.bag, item, count)) return SERVER_ITEMS_NOT_ENOUGH;
+    inventory_changed(s, c);
+    ++s->items_taken;
+    return SERVER_ITEMS_DONE;
+}
+
 // What the yard builds each player whose character is known: the hull they sail,
 // as fitted (ShipOrder). Kept up to date before every tick, whichever world the
 // player's body is in now.
@@ -1323,6 +1440,9 @@ static void close_connection(server *s, server_client *c) {
     free(c->selection);
     c->selection = NULL;
     c->selection_count = c->selection_capacity = 0;
+    free(c->items_sent);   // a connection coming back is a new client, which knows no definitions
+    c->items_sent = NULL;
+    c->items_sent_count = c->items_sent_capacity = 0;
     memset(&c->inputs, 0, sizeof(c->inputs));
 }
 
@@ -1617,6 +1737,7 @@ void server_destroy(server *s) {
         free(s->clients[i].last_relevant);
         free(s->clients[i].known);
         free(s->clients[i].selection);
+        free(s->clients[i].items_sent);
     }
     free(s->clients);
     free(s->client_by_address);

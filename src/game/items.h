@@ -1,8 +1,11 @@
-// Items: what a player wears and carries. Plain data, deterministic names, nothing
-// that needs a database to mean something: an item is five numbers.
+// Gear drops: what a player wears, rolled in the dungeons. Plain data, deterministic
+// names, nothing that needs a database to mean something: an `item` is five numbers.
+// (These came before the item database. Items with a definition there, gear to
+// recipes, are item_defs.h, and are held in a character's inventory, inventory.h.)
 //
-// A character is one player's equipment (one item per slot) and stash, their purse,
-// and their ships (the fleet: shipwright.h). Characters
+// A character is one player's equipment (one item per slot) and stash, their
+// inventory of items from the item database (inventory.h), their purse, and their
+// ships (the fleet: shipwright.h). Characters
 // belong to the backend (social.h keeps and saves them); a zone server holds a copy
 // for each player it hosts, changes it when they pick something up, and sends the
 // change back. What a player wears is replicated on their entity, so everyone sees
@@ -13,6 +16,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "inventory.h"
 #include "ships.h"
 
 enum item_slot { SLOT_HEAD, SLOT_CHEST, SLOT_LEGS, SLOT_WEAPON, SLOT_TRINKET, SLOT_COUNT };
@@ -43,6 +47,7 @@ struct character {
     bool bottomless;             // a purse that never runs dry: spending takes nothing from it
     int64_t spent;               // doubloons spent at the shipwright's, ever (what a bottomless purse has paid)
     fleet ships;
+    inventory bag;               // items from the item database, in stacks (inventory.h)
     uint32_t version;            // bumped on every change, so copies can tell
 };
 

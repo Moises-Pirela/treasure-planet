@@ -113,6 +113,8 @@ struct server_config {
     double unconnected_per_ip;   // handshake packets per second per address; 0 takes the default, -1 none
     bool require_token;          // admit nobody without a connect token (or a ticket); set when there is
                                  // a directory to issue them
+    const item_catalog *items;   // the item database (src/db/item_db.h), loaded by whoever starts the server
+                                 // and kept by them; NULL: no items, so none can be given
 };
 server_config server_config_default(void);
 
@@ -209,6 +211,8 @@ struct server_client {
     uint32_t snapshots_sent, handoffs_failed;
     uint32_t forgotten;          // records despawned for having been out of interest long enough
     uint32_t updates_sent;       // partial records sent
+    uint32_t *items_sent;        // the item definitions this connection has been sent, sorted: each goes once
+    int items_sent_count, items_sent_capacity;
 };
 
 struct used_ticket {
@@ -251,6 +255,9 @@ struct server {
     uint32_t pickups;
     uint32_t kicks, kicks_refused;   // players put off crafts by their owners; requests that were not theirs to make
     uint32_t shipwright_orders, shipwright_refused;   // orders done at the shipwright's; orders from nowhere near it
+    uint32_t items_given, items_taken;   // server_give_items and server_take_items calls that were done
+    uint32_t inventory_moves, inventory_moves_refused;
+    uint32_t item_defs_sent;     // definitions sent to clients
     uint32_t reattached, lingered, finalized;
     double time_receive, time_ticks, time_snapshots, time_flush;   // seconds spent since the last trace
     uint32_t accepts_since_trace;
@@ -308,5 +315,25 @@ server_world *server_find_instance(server *s, const char *dungeon, uint64_t key)
 const net_zone_table *server_zones(const server *s);
 // This server's index in that table, or -1 when it is not listed.
 int server_self(const server *s);
+
+// Items into and out of a player's inventory: the one way anything (vendors, loot,
+// the exchange) changes what a player holds. All or nothing; when done, the
+// character's version is bumped, the backend's copy saved and the client sent the
+// change (with the definitions of anything new to it). Only for a player who is
+// here and playing (not handing off or lingering), whose character the backend has
+// sent, and only items the database has. Retired items are never given; they can
+// still be taken.
+enum server_items_result {
+    SERVER_ITEMS_DONE,
+    SERVER_ITEMS_INVALID,        // a count below 1
+    SERVER_ITEMS_NO_PLAYER,      // not playing here, or their character has not arrived yet
+    SERVER_ITEMS_UNKNOWN,        // not in the item database
+    SERVER_ITEMS_RETIRED,        // in it, but no longer handed out
+    SERVER_ITEMS_NO_ROOM,        // the inventory cannot hold that many more
+    SERVER_ITEMS_NOT_ENOUGH,     // the inventory does not hold that many
+};
+const char *server_items_result_string(int result);
+int server_give_items(server *s, uint64_t account, uint32_t item, int count);
+int server_take_items(server *s, uint64_t account, uint32_t item, int count);
 
 #endif

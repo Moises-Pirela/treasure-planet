@@ -44,7 +44,7 @@ build\debug\treasure_planet.exe --connect 127.0.0.1        # ...so start two
 build\debug\treasure_bots.exe --connect 127.0.0.1 --count 50    # headless players, for load
 ```
 
-`treasure_server` takes `--port N`, `--max-clients N` (default 64), `--interest METRES` (only tell a client about players and loot within that distance of it, and `--forget SECONDS` before something that went beyond it is dropped; the default sends everyone), `--bandwidth KB/S` (per client, default 32), `--total-bandwidth KB/S` (for the whole server, shared out), `--per-ip N` (handshakes a second from one address, default 10; 0 for none, which a load test from one machine needs), `--captains N` (ships of the world's own, flown from dock to dock; default 4, on the server that owns the hub, or alone), `--currents` (the solar current, off for now), `--trace` (log every player's position once a second) and, for several servers sharing the universe, either `--zones FILE --zone NAME` or `--directory HOST:PORT --zone NAME --owns PLACE,...` (see Multiplayer below). With a directory running, clients need no server address: `treasure_planet --directory HOST:PORT` asks it for the hub. `--name NAME` is what other players see you as. The window title shows the connection state, the player count, the input round trip, the zone hand-offs so far and the tag count; a click is a swing that tags whoever is within three metres in front of you.
+`treasure_server` takes `--port N`, `--max-clients N` (default 64), `--interest METRES` (only tell a client about players and loot within that distance of it, and `--forget SECONDS` before something that went beyond it is dropped; the default sends everyone), `--bandwidth KB/S` (per client, default 32), `--total-bandwidth KB/S` (for the whole server, shared out), `--per-ip N` (handshakes a second from one address, default 10; 0 for none, which a load test from one machine needs), `--captains N` (ships of the world's own, flown from dock to dock; default 4, on the server that owns the hub, or alone), `--currents` (the solar current, off for now), `--items FILE` (the item database, `items.db` unless told otherwise; see *Items* below), `--trace` (log every player's position once a second) and, for several servers sharing the universe, either `--zones FILE --zone NAME` or `--directory HOST:PORT --zone NAME --owns PLACE,...` (see Multiplayer below). With a directory running, clients need no server address: `treasure_planet --directory HOST:PORT` asks it for the hub. `--name NAME` is what other players see you as. The window title shows the connection state, the player count, the input round trip, the zone hand-offs so far and the tag count; a click is a swing that tags whoever is within three metres in front of you.
 
 | Input | Action |
 | --- | --- |
@@ -120,18 +120,20 @@ src/ecs/        the ECS, ported from clockwork-c
 src/game/       the simulation: components, systems and the universe's content. No window, no renderer
 src/net/        the multiplayer stack: UDP transport, wire protocol, snapshots, zones and tickets,
                 the zone server, the predicting client
+src/db/         the item database and its editor: the server's and treasure_items', never the client's
 src/server/     the headless server executable
 src/directory/  the zone directory executable
-src/tools/      the bots executable
+src/tools/      the bots and the item editor (treasure_items) executables
 src/render/     the renderer: its data-oriented facade, the frame preparation, the shaders, and the two backends
 src/platform/   window, input and graphics setup, on GLFW
 src/client/     the game loop: input in, ticks or packets, draws out
-tests/          headless tests of the ECS, the game, the renderer's frame preparation, and the whole network stack over loopback
+tests/          headless tests of the ECS, the game, the renderer's frame preparation, the item database and inventories,
+                and the whole network stack over loopback
 tools/          shader compilation, capture comparison
 third_party/    GL and Vulkan headers, volk, GLFW
 ```
 
-The dependencies point one way: `client -> net -> game -> ecs`, and `client -> render -> platform`. The game and the network stack cannot see the renderer or the window, so the server links `tp_net` alone and runs anywhere.
+The dependencies point one way: `client -> net -> game -> ecs`, `client -> render -> platform`, and `server -> itemdb -> game`. The game and the network stack cannot see the renderer or the window, so the server links `tp_net` and `tp_itemdb` and runs anywhere; the client does not link `tp_itemdb` at all.
 
 ## Style
 
@@ -212,6 +214,32 @@ A craft is built from a **loadout** ([ships.h](src/game/ships.h), [ships.cpp](sr
 **Aboard is a frame, not a volume.** A player in a craft is `Aboard` it and moves in its frame: their position, velocity, yaw and pitch are the craft's-frame ones, its parts are the only solids (boxes in its frame, however it is turned), and its artificial gravity pulls towards its deck. So a craft can turn, pitch and roll with people walking on it, which is what the liners' carry-by-volume could never do. A player boards by stepping into the space over the deck (its *cabin*) or onto one of its parts (the stairs) and leaves by stepping off into nothing, their velocity carried across either way; outside, a player meets a craft's parts in the craft's frame too (an upright box there, exact for a craft on the level). Players at the helm stand still while their input flies the craft. A client sends its look in the frame it stands in, and turns it across a change of frame so the view does not jump; its camera rolls with the craft (`r_camera.up`).
 
 **Owned.** A craft carries `Owned`: only its owner may take its helm (an unowned one, 0, is anyone's), and anyone may ride, unless the owner has put them off. Putting someone off (`game_kick`) sets them down behind the stern (on ground beside or ahead of a craft that is down, when there is none behind it), moving as that point of the craft was, and bars their account from boarding it for a minute (`Barred`, a replicated component of eight slots, so every client predicts the closed gangway: to a barred player the space over the deck is a wall). It is the server's to do: a client asks with `MSG_KICK` (one player, or everyone aboard but the sender), and the server does it only for the craft's owner, standing by it, and never to themselves; the change reaches the others as an update of the craft's `Barred` and in the snapshots. Crafts are handed out at a shipyard: a terminal (a `PLACE_YARD` place) where using the use key gives a player their craft at a free berth or, if they have one already, tows it home; a craft past 8 km from everything or fallen below everything is towed home too. Handing out and towing are the host's (`CW_HOST_ONLY`): a client must never make an entity the server has not. A craft lives in the world of the server that made it, as long as its owner is on that server (in any of its worlds, or lingering); ten minutes after they are gone (`server_config.craft_linger`) it is put away, and whoever is aboard is set down where they stand. Crafts are not saved yet, and a crew is never handed to another zone: they stay with their craft's server until they walk off it.
+
+### Items: the database and inventories
+
+**Definitions** ([item_defs.h](src/game/item_defs.h)). Every kind of item, gear to recipes, is one record: an id, a *key* (the editor's handle: `iron_ore`), a name and a line of text, a *type* (gear, consumable, material, recipe or trade good), a *tier* (1 to 10), a *base value* in doubloons (what vendors and the exchange are to price from), how many stack in one inventory slot (gear never stacks), the slot gear is worn in, the item a recipe makes, and two flags: *retired* (no longer handed out) and *bound* (never to change hands between players).
+
+**The database** ([item_db.h](src/db/item_db.h)) is one local binary file, `items.db` unless told otherwise, which the server loads at startup (`--items FILE`) and the editor changes; nothing else opens it, and only they link `tp_itemdb`. It needs nothing installed, so any machine that builds the game runs one: it is written as characters are (to a temporary, flushed, renamed over the old one, so a crash never leaves half a file), carries a checksum (a damaged file is refused, never half read), and says its format. Each record says its size, so fields added later are skipped by an older reader. Ids are handed out once and never again, so an id in someone's inventory can never come to mean another item. Every save bumps the file's revision, and a save is refused if someone else saved since it was loaded, so two editors at once cannot undo each other's work. A server given `--items` refuses to start on a file it cannot read; with the default path and no file there it says so and runs with no items. All of it is behind that one header, so a database server later changes `item_db.cpp` and nothing that uses it.
+
+**The editor** (`treasure_items`, [item_editor.h](src/db/item_editor.h)) is the only way definitions are added, changed and removed. Every command that changes something loads the file, checks that the whole catalogue still keeps its rules (unique keys, recipes making items that exist, tiers, stacks and slots that make sense) and saves; a command that fails changes nothing. `seed` adds a starter catalogue (39 items: gear for every slot at three tiers, materials, consumables, trade goods from each planet, and recipes for some of them) that lives in the editor, not the game, and gives the same ids on every machine. Removing an item *retires* it: it is no longer handed out, and whoever holds it keeps it. `purge` deletes it for good, asks for `--yes`, and is refused while a recipe still makes it. With no command the editor is a shell, one command a line.
+
+```sh
+build/debug/treasure_items seed                       # the starter catalogue, into items.db
+build/debug/treasure_items list --type recipe         # --tier N, --find TEXT, --all (with the retired), --retired
+build/debug/treasure_items show laser_pistol          # by key or by id
+build/debug/treasure_items add grog --name "Ship's Grog" --type consumable --tier 1 --value 3 --text "Mostly water."
+build/debug/treasure_items add grog_recipe --name "Recipe: Grog" --type recipe --tier 1 --value 9 --makes grog
+build/debug/treasure_items edit grog --value 4        # any field; --bound / --unbound
+build/debug/treasure_items remove grog                # retire; restore brings it back
+build/debug/treasure_items --db other.db check        # load, check, count by type
+build/debug/treasure_items                            # the shell; help lists everything
+```
+
+**The client never has the database.** Nothing of it is compiled into the client or shipped beside it. A client is sent the definitions of the items it is shown (`MSG_ITEM_DEFS`: everything but the key, each definition once per connection, as many to a message as fit in a packet) and keeps them in memory (`net_client.items`); it shows an item it has not been told about yet as unknown. The database is loaded once, so a change reaches players when the server restarts, and every zone should load the same file.
+
+**Inventories** ([inventory.h](src/game/inventory.h)). A character has an inventory of 40 slots alongside its gear, purse and ships, each slot a stack of one item and how many. Items of a kind are interchangeable, which is what lets vendors and the exchange deal in them by id and count. Adding tops up the item's stacks before starting new ones, and adding and removing are all or nothing, so a trade never half happens. A stack larger than its item's limit (the limit was lowered after it was filled) is kept as it is and never grown. Only the server changes an inventory: `server_give_items` and `server_take_items` ([server.h](src/net/server.h)) are the one way in and out for everything that is to come (vendors, loot, the exchange), and they refuse unknown and retired items, a full inventory, a player who is not playing on this server (not while handing off or lingering, so a change never races a hand-off), and a character that has not arrived yet; when done the character's version goes up, the backend saves it and the client is sent it, with the definitions of anything new to it. A client asks to rearrange with `MSG_INVENTORY_MOVE` (a stack or part of one to an empty slot, onto the same item as far as it will stack, or swapped whole with another), which the server checks and applies the same way. Characters saved before inventories (save version 3) load with an empty one. A character still goes to the backend in one datagram: the fullest there can be, with every slot full, takes 840 of the 1,061 bytes there are (tested).
+
+The gear rolled in the dungeons (`item`, [items.h](src/game/items.h)) came before the database and is separate for now: its names still come from word tables compiled into the game. Moving it into the database, as gear with a rarity, is next (ROADMAP, *Economies*).
 
 ## Multiplayer
 

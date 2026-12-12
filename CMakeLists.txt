@@ -39,7 +39,8 @@ add_library(tp_ecs STATIC
     src/ecs/cw_snapshot.cpp src/ecs/cw_file.cpp src/ecs/cw_sim.cpp)
 tp_strict(tp_ecs)
 
-add_library(tp_game STATIC src/game/game.cpp src/game/craft.cpp src/game/ships.cpp src/game/shipwright.cpp src/game/captains.cpp src/game/universe.cpp src/game/planet.cpp src/game/dungeon.cpp src/game/items.cpp)
+add_library(tp_game STATIC src/game/game.cpp src/game/craft.cpp src/game/ships.cpp src/game/shipwright.cpp src/game/captains.cpp src/game/universe.cpp src/game/planet.cpp src/game/dungeon.cpp src/game/items.cpp
+    src/game/item_defs.cpp src/game/inventory.cpp)
 target_link_libraries(tp_game PUBLIC tp_ecs)
 tp_strict(tp_game)
 if(NOT WIN32)
@@ -60,8 +61,17 @@ if(WIN32)
 endif()
 tp_strict(tp_net)
 
+# The item database: the server's and the editor's, never the client's (item_db.h).
+add_library(tp_itemdb STATIC src/db/item_db.cpp src/db/item_editor.cpp)
+target_link_libraries(tp_itemdb PUBLIC tp_game)
+tp_strict(tp_itemdb)
+
+add_executable(treasure_items src/tools/items.cpp)
+target_link_libraries(treasure_items PRIVATE tp_itemdb)
+tp_strict(treasure_items)
+
 add_executable(treasure_server src/server/main.cpp)
-target_link_libraries(treasure_server PRIVATE tp_net)
+target_link_libraries(treasure_server PRIVATE tp_net tp_itemdb)
 tp_strict(treasure_server)
 
 add_executable(treasure_directory src/directory/main.cpp)
@@ -78,7 +88,7 @@ tp_strict(treasure_bots)
 
 if(TP_BUILD_TESTS)
     enable_testing()
-    foreach(name test_ecs test_game test_net test_hud test_render)
+    foreach(name test_ecs test_game test_net test_hud test_render test_items)
         add_executable(${name} tests/${name}.cpp)
         tp_strict(${name})
         add_test(NAME ${name} COMMAND ${name})
@@ -86,6 +96,7 @@ if(TP_BUILD_TESTS)
     target_link_libraries(test_ecs PRIVATE tp_game)
     target_link_libraries(test_game PRIVATE tp_game)
     target_link_libraries(test_net PRIVATE tp_net)
+    target_link_libraries(test_items PRIVATE tp_net tp_itemdb)
     target_sources(test_hud PRIVATE src/client/hud.cpp src/client/shipwright_ui.cpp)
     target_link_libraries(test_hud PRIVATE tp_net)
     # Preparing a frame is pure arithmetic: the test links it without a backend.

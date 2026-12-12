@@ -29,6 +29,10 @@
 //   client <------------------ MSG_SHIPWRIGHT_RESULT server      answered, and MSG_CHARACTER if it was done)
 //   client  MSG_KICK ------------------------------> server     (reliable: an owner putting a player off
 //                                                               their craft; the change comes back as an UPDATE)
+//   client <------------------------ MSG_ITEM_DEFS  server     (reliable, unordered: the definitions of items
+//                                                               the client is about to be shown, each sent once)
+//   client  MSG_INVENTORY_MOVE --------------------> server     (reliable: rearranging the inventory; the
+//                                                               result comes back as a MSG_CHARACTER)
 // Channels (net.h): the handshake is unreliable, everything with state is sequenced,
 // everything that must arrive is reliable ordered unless it carries its own
 // version, in which case it need not wait behind a baseline.
@@ -80,6 +84,8 @@ enum net_message_type {
     MSG_KICK,                // client -> server: u8 kick_op, i64 player; a craft owner putting someone off it
     MSG_SHIPWRIGHT,          // client -> server: shipwright_order_write; a player at the shipwright's trading
     MSG_SHIPWRIGHT_RESULT,   // server -> client: u8 shipwright_result, then the order it answers
+    MSG_ITEM_DEFS,           // server -> client: u8 count, then item_def_write each
+    MSG_INVENTORY_MOVE,      // client -> server: u8 from slot, u8 to slot, u16 count (0: the whole stack)
 };
 
 // What MSG_KICK asks: one player off the sender's craft, or everyone aboard it but the sender.
@@ -190,9 +196,14 @@ bool character_read(cw_reader *r, character *c);
 // Only what a character was before it had a purse and ships: the gear (old saves).
 bool character_read_gear(cw_reader *r, character *c);
 // A character as written at an older format: 1 the gear alone, 2 with ships whose
-// loadouts had no look, 3 (CHARACTER_FORMAT) as now.
-#define CHARACTER_FORMAT 3
+// loadouts had no look, 3 ships with looks but no inventory, 4 (CHARACTER_FORMAT) as now.
+#define CHARACTER_FORMAT 4
 bool character_read_format(cw_reader *r, character *c, int format);
+// An item definition as a client is sent it: everything but the database's key.
+// Reading refuses a definition that breaks the rules (item_def_problem).
+#define ITEM_DEF_WIRE_MAX (18 + ITEM_NAME_CAPACITY + ITEM_TEXT_CAPACITY)   // the most one takes: 18 bytes of numbers, two texts
+void item_def_write(cw_writer *w, const item_def *d);
+bool item_def_read(cw_reader *r, item_def *d);
 void net_welcome_write(cw_writer *w, const net_welcome *m);
 bool net_welcome_read(cw_reader *r, net_welcome *m);
 void net_input_write(cw_writer *w, const net_input_message *m);

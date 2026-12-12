@@ -50,8 +50,9 @@ enum shipwright_result {
 };
 
 // Makes a character's fleet and purse whole: a sloop, fitted as standard, for one
-// who has no hull; a sailed hull they own; every owned hull's loadout valid. And,
-// for now, the bottomless purse everyone is granted.
+// who has no hull; a sailed hull they own; every owned hull's loadout valid; an
+// inventory with nothing impossible in it. And, for now, the bottomless purse
+// everyone is granted.
 void character_fit_out(character *c);
 // The loadout of the hull a character sails.
 const ship_loadout *fleet_sailing(const character *c);

@@ -554,6 +554,16 @@ static void on_message(void *user, net_connection *, uint8_t type, cw_reader pay
         ++c->gear_updates;
         break;
     }
+    case MSG_ITEM_DEFS: {
+        uint8_t count = 0;
+        cw_reader_u8(&payload, &count);
+        for (int i = 0; i < count; ++i) {
+            item_def d;
+            if (!item_def_read(&payload, &d)) return;   // the rest cannot be framed either
+            if (item_catalog_put(&c->items, &d)) ++c->item_defs_received;
+        }
+        break;
+    }
     case MSG_SHIPWRIGHT_RESULT: {
         uint8_t result = 0;
         shipwright_order order;
@@ -589,11 +599,22 @@ void net_client_equip(net_client *c, int index) {
     net_connection_send(&c->connection, MSG_EQUIP, NET_RELIABLE_ORDERED, &payload, 1);
 }
 
+void net_client_inventory_move(net_client *c, int from, int to, int count) {
+    if (c->state != NC_CONNECTED || from < 0 || from >= INVENTORY_SIZE || to < 0 || to >= INVENTORY_SIZE) return;
+    if (count < 0 || count > ITEM_STACK_MAX) count = 0;
+    cw_writer w;
+    cw_writer_init_fixed(&w, c->scratch, sizeof(c->scratch));
+    cw_writer_u8(&w, (uint8_t)from);
+    cw_writer_u8(&w, (uint8_t)to);
+    cw_writer_u16(&w, (uint16_t)count);
+    net_connection_send(&c->connection, MSG_INVENTORY_MOVE, NET_RELIABLE_ORDERED, c->scratch, w.size);
+}
+
 void net_client_kick(net_client *c, cw_entity_id player) {
     if (c->state != NC_CONNECTED) return;
     cw_writer w;
     cw_writer_init_fixed(&w, c->scratch, sizeof(c->scratch));
-    cw_writer_u8(&w, player == CW_INVALID_ENTITY ? KICK_ALL : KICK_ONE);
+    cw_writer_u8(&w, (uint8_t)(player == CW_INVALID_ENTITY ? KICK_ALL : KICK_ONE));
     cw_writer_i64(&w, player);
     net_connection_send(&c->connection, MSG_KICK, NET_RELIABLE_ORDERED, c->scratch, w.size);
 }
@@ -691,6 +712,7 @@ net_identity net_identity_local(const char *name) {
 
 bool net_client_init_options(net_client *c, game *g, const net_client_options *o) {
     memset(c, 0, sizeof(*c));
+    item_catalog_init(&c->items);
     c->server = o->server;
     c->identity = o->identity ? *o->identity : net_identity_local(NULL);
     c->socket = o->socket ? o->socket : net_socket_open(0);
@@ -747,6 +769,7 @@ void net_client_destroy(net_client *c) {
     net_connection_destroy(&c->connection);
     snapshot_ring_destroy(&c->received);
     net_socket_close(c->socket);
+    item_catalog_free(&c->items);
     memset(c, 0, sizeof(*c));
 }
 
@@ -1263,6 +1286,10 @@ const party_view *net_session_party(const net_session *s) {
 
 void net_session_equip(net_session *s, int stash_index) {
     if (s->link) net_client_equip(s->link, stash_index);
+}
+
+void net_session_inventory_move(net_session *s, int from, int to, int count) {
+    if (s->link) net_client_inventory_move(s->link, from, to, count);
 }
 
 void net_session_kick(net_session *s, cw_entity_id player) {
